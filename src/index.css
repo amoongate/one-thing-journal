@@ -235,6 +235,12 @@
   .trow.rowsrc > *,.goalrow.rowsrc > *{visibility:hidden;}
   .trow.rowghost,.goalrow.rowghost{position:fixed;z-index:62;margin:0!important;pointer-events:none;transform:scale(1.03);box-shadow:0 16px 32px -10px rgba(0,0,0,.34);background:#fff;border-color:#cfc9b6;}
   body.rowreorder .screen{touch-action:none;}
+  /* grab handle for reordering: wide touch target, no scrolling starts from it */
+  .trow .grip{flex:0 0 auto;display:flex;align-items:center;justify-content:center;align-self:stretch;width:30px;margin:-11px -6px -11px -12px;color:var(--ink-faint);opacity:.55;touch-action:none;cursor:grab;-webkit-tap-highlight-color:transparent;}
+  .trow .grip svg{width:16px;height:16px;}
+  .trow .grip:active{opacity:1;}
+  body.rowreorder, body.rowreorder *{cursor:grabbing !important;}
+  .trow.rowghost .grip{opacity:1;}
   .emptyrow{font-size:13px;color:var(--ink-faint);font-style:italic;padding:11px 2px;}
 
   /* install-to-home-screen onboarding card */

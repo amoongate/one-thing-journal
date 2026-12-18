@@ -1,4 +1,4 @@
-// BUILD: app-phase1-v36-20260618
+// BUILD: app-phase1-v37-20261218
 // App engine: the approved One Thing Journal logic, adapted to run on live
 // Supabase data and to persist changes. Mounted by App.jsx into a container.
 import { SIG, DEFAULT_QUOTES, DEFAULT_CATS, DEFAULT_GOAL_CATS } from "./assets";
@@ -194,6 +194,7 @@ export function mountApp(root, opts){
     eyeoff:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 4l16 16" stroke-linecap="round"/><path d="M9.5 9.7A2.6 2.6 0 0 0 12 14.5M6.5 6.9C3.9 8.4 2.5 12 2.5 12s3.5 6.5 9.5 6.5c1.5 0 2.8-.3 3.9-.8M17.5 15.2c2-1.4 4-3.2 4-3.2S18 5.5 12 5.5c-.6 0-1.2.1-1.7.2"/></svg>',
     check:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M5 12.5l4.3 4.3L19 7.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     move:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12h11" stroke-linecap="round"/><path d="M12 7.5l4.5 4.5-4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 5.5v13" stroke-linecap="round"/></svg>',
+    grip:'<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>',
     dots:'<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>',
     moon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 14.4A8 8 0 1 1 9.6 4 6.5 6.5 0 0 0 20 14.4z" stroke-linejoin="round"/></svg>',
     share:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3.5v11" stroke-linecap="round"/><path d="M8.4 7 12 3.4 15.6 7" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 10.5H6A1.5 1.5 0 0 0 4.5 12v6.5A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5V12A1.5 1.5 0 0 0 18 10.5h-1.5" stroke-linecap="round"/></svg>'
@@ -361,6 +362,7 @@ export function mountApp(root, opts){
       '<button class="icoact" data-action="open-task" data-g="'+g+'" data-i="'+i+'" aria-label="Task options">'+ICON.dots+'</button>'+
     '</div>';
     return '<div class="trow'+(p.done?" done":"")+(rowIdx%2?" alt":"")+'" data-i="'+i+'">'+
+      '<span class="grip" aria-hidden="true">'+ICON.grip+'</span>'+
       '<button class="check'+(p.done?" on":"")+'" data-action="toggle-done" data-g="'+g+'" data-i="'+i+'" aria-pressed="'+(!!p.done)+'" aria-label="Mark complete">'+ICON.check+'</button>'+
       '<div class="trow-body">'+
         '<div class="trow-line">'+
@@ -1159,11 +1161,21 @@ export function mountApp(root, opts){
   window.addEventListener("beforeinstallprompt", _bip);
   window.addEventListener("appinstalled", _ai);
 
-  /* ---- long-press drag to reorder tasks ---- */
-  var _press=null, _drag=null, _dragEndAt=0;
+  /* ---- drag to reorder tasks (grip handle = instant, long-press on the row = fallback) ----
+     Phones were dropping the drag: the browser started scrolling under the finger and sent
+     pointercancel. Now a non-passive touchmove blocks that scroll once a drag is live, the grip
+     sets touch-action:none, and a stray pointercancel during a live touch drag is ignored until
+     the finger actually lifts. */
+  var _press=null, _drag=null, _dragEndAt=0, _scrollRAF=0;
+  function _isEditing(el){
+    var ae=document.activeElement;
+    return !!(ae && (ae.tagName==="TEXTAREA"||ae.tagName==="INPUT") && el && (el===ae || ae.contains(el)));
+  }
   function _rowDown(e){
     if(_drag) return;
-    var row=null, list=null, rowSel=null, mode=null, hold=480;
+    if(e.pointerType==="mouse" && e.button!==0) return;
+    var row=null, list=null, rowSel=null, mode=null, hold=380;
+    var grip=e.target.closest(".grip");
     if(state.view==="today" || state.view==="day"){
       if(e.target.closest(".icoact") || e.target.closest(".check")) return;
       row=e.target.closest(".trow"); if(!row) return;
@@ -1174,44 +1186,85 @@ export function mountApp(root, opts){
       if(e.target.closest(".gcheck") || e.target.closest(".goaledit")) return;
       row=e.target.closest(".goalrow"); if(!row) return;
       list=row.parentNode; if(!list || !list.classList.contains("goals")) return;
-      rowSel=".goalrow"; mode="goal"; hold=500;
+      rowSel=".goalrow"; mode="goal"; hold=420;
     } else { return; }
-    _press={row:row, list:list, rowSel:rowSel, mode:mode, x:e.clientX, y:e.clientY};
-    _press.timer=setTimeout(function(){ _beginDrag(_press); _press=null; }, hold);
+    var ps={row:row, list:list, rowSel:rowSel, mode:mode, x:e.clientX, y:e.clientY, id:e.pointerId, type:e.pointerType};
+    if(grip){
+      /* the grip grabs at once: no hold, no chance for the page to scroll instead */
+      e.preventDefault();
+      _beginDrag(ps);
+      return;
+    }
+    if(_isEditing(e.target)) return;   /* typing in a task: let text selection work */
+    _press=ps;
+    _press.timer=setTimeout(function(){ var p=_press; _press=null; if(p) _beginDrag(p); }, hold);
+  }
+  function _dragTo(y){
+    if(!_drag) return;
+    _drag.lastY=y;
+    _drag.ghost.style.top=(y-_drag.offY)+"px";
+    if(_drag.mode==="task" && _drag.hero){
+      var hr=_drag.hero.getBoundingClientRect();
+      var over=(y>=hr.top && y<=hr.bottom);
+      if(over!==_drag.overOne){ _drag.overOne=over; _drag.hero.classList.toggle("dropone",over); }
+      if(over) return;
+    }
+    var before=_rowBefore(y);
+    if(before!==_drag.orig && before!==_drag.orig.nextSibling){ _rowFlip(before); }
   }
   function _rowMove(e){
     if(_press && !_drag){
-      if(Math.abs(e.clientY-_press.y)>10 || Math.abs(e.clientX-_press.x)>10){ clearTimeout(_press.timer); _press=null; }
+      if(e.pointerId!==_press.id) return;
+      var tol=(_press.type==="mouse")?6:14;   /* fingers wobble while holding */
+      if(Math.abs(e.clientY-_press.y)>tol || Math.abs(e.clientX-_press.x)>tol){ clearTimeout(_press.timer); _press=null; }
       return;
     }
+    if(_drag){ if(e.cancelable) e.preventDefault(); _dragTo(e.clientY); }
+  }
+  function _touchMove(e){
+    /* the key fix for phones: once a drag is live, stop the browser from scrolling */
     if(_drag){
-      e.preventDefault();
-      _drag.ghost.style.top=(e.clientY-_drag.offY)+"px";
-      if(_drag.mode==="task" && _drag.hero){
-        var hr=_drag.hero.getBoundingClientRect();
-        var over=(e.clientY>=hr.top && e.clientY<=hr.bottom);
-        if(over!==_drag.overOne){ _drag.overOne=over; _drag.hero.classList.toggle("dropone",over); }
-        if(over) return;
-      }
-      var before=_rowBefore(e.clientY);
-      if(before!==_drag.orig && before!==_drag.orig.nextSibling){ _rowFlip(before); }
+      if(e.cancelable) e.preventDefault();
+      var t=e.touches&&e.touches[0]; if(t) _dragTo(t.clientY);
     }
   }
   function _rowUp(){
     if(_press){ clearTimeout(_press.timer); _press=null; }
     if(_drag){ _endDrag(); }
   }
+  function _rowCancel(e){
+    if(_press){ clearTimeout(_press.timer); _press=null; }
+    /* during a touch drag the finger is still down: wait for touchend instead of dropping */
+    if(_drag && _drag.type==="touch") return;
+    if(_drag){ _endDrag(); }
+  }
+  function _touchEnd(e){
+    if(_drag && _drag.type==="touch" && (!e.touches || e.touches.length===0)) _endDrag();
+  }
+  function _ctxMenu(e){ if(_drag || _press) e.preventDefault(); }
+  function _autoScroll(){
+    _scrollRAF=0;
+    if(!_drag || _drag.lastY==null) return;
+    var sr=screen.getBoundingClientRect(), edge=70, y=_drag.lastY, v=0;
+    if(y<sr.top+edge) v=-Math.ceil((sr.top+edge-y)/7);
+    else if(y>sr.bottom-edge) v=Math.ceil((y-(sr.bottom-edge))/7);
+    if(v){ var before=screen.scrollTop; screen.scrollTop+=Math.max(-14,Math.min(14,v)); if(screen.scrollTop!==before) _dragTo(y); }
+    _scrollRAF=requestAnimationFrame(_autoScroll);
+  }
   function _beginDrag(ps){
-    var row=ps.row, rect=row.getBoundingClientRect();
+    var row=ps.row; if(!row || !row.isConnected) return;
+    var rect=row.getBoundingClientRect();
     var ghost=row.cloneNode(true); ghost.classList.add("rowghost");
     ghost.style.width=rect.width+"px"; ghost.style.left=rect.left+"px"; ghost.style.top=rect.top+"px";
     document.body.appendChild(ghost);
     row.classList.add("rowsrc");
-    _drag={orig:row, ghost:ghost, list:ps.list, offY:ps.y-rect.top, rowSel:ps.rowSel, mode:ps.mode, hero:(ps.mode==="task"?screen.querySelector(".hero"):null), overOne:false};
+    _drag={orig:row, ghost:ghost, list:ps.list, offY:ps.y-rect.top, rowSel:ps.rowSel, mode:ps.mode, type:ps.type, lastY:ps.y,
+           hero:(ps.mode==="task"?screen.querySelector(".hero"):null), overOne:false};
     if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
     try{ var _sel=window.getSelection&&window.getSelection(); if(_sel&&_sel.removeAllRanges) _sel.removeAllRanges(); }catch(_e){}
     if(navigator.vibrate){ try{navigator.vibrate(12);}catch(err){} }
     document.body.classList.add("rowreorder");
+    if(!_scrollRAF) _scrollRAF=requestAnimationFrame(_autoScroll);
   }
   function _rowBefore(y){
     var rows=_drag.list.querySelectorAll(_drag.rowSel+":not(.rowsrc)");
@@ -1232,6 +1285,7 @@ export function mountApp(root, opts){
     });
   }
   function _endDrag(){
+    if(_scrollRAF){ cancelAnimationFrame(_scrollRAF); _scrollRAF=0; }
     _drag.ghost.remove();
     _drag.orig.classList.remove("rowsrc");
     document.body.classList.remove("rowreorder");
@@ -1257,7 +1311,8 @@ export function mountApp(root, opts){
       var order=[]; _drag.list.querySelectorAll(".trow").forEach(function(r){ order.push(parseInt(r.getAttribute("data-i"),10)); });
       var entry=getEntry(state.activeDate), nt=[];
       for(var k=0;k<order.length;k++){ var it=entry.tasks[order[k]]; if(it) nt.push(it); }
-      if(nt.length===entry.tasks.length){ entry.tasks=nt; markDirty(state.activeDate); }
+      var changed=false; for(var q=0;q<order.length;q++){ if(order[q]!==q){ changed=true; break; } }
+      if(changed && nt.length===entry.tasks.length){ entry.tasks=nt; markDirty(state.activeDate); }
     }
     _drag=null; _dragEndAt=Date.now();
     render(true);
@@ -1265,7 +1320,11 @@ export function mountApp(root, opts){
   screen.addEventListener("pointerdown",_rowDown);
   document.addEventListener("pointermove",_rowMove,{passive:false});
   document.addEventListener("pointerup",_rowUp);
-  document.addEventListener("pointercancel",_rowUp);
+  document.addEventListener("pointercancel",_rowCancel);
+  document.addEventListener("touchmove",_touchMove,{passive:false});
+  document.addEventListener("touchend",_touchEnd);
+  document.addEventListener("touchcancel",_touchEnd);
+  document.addEventListener("contextmenu",_ctxMenu);
 
   function resizeFields(){ try{ sizeTaskFields(); }catch(e){} }
   if(document.fonts && document.fonts.ready){ document.fonts.ready.then(resizeFields); }
@@ -1282,7 +1341,12 @@ export function mountApp(root, opts){
     window.removeEventListener("resize", _onResize);
     document.removeEventListener("pointermove", _rowMove);
     document.removeEventListener("pointerup", _rowUp);
-    document.removeEventListener("pointercancel", _rowUp);
+    document.removeEventListener("pointercancel", _rowCancel);
+    document.removeEventListener("touchmove", _touchMove);
+    document.removeEventListener("touchend", _touchEnd);
+    document.removeEventListener("touchcancel", _touchEnd);
+    document.removeEventListener("contextmenu", _ctxMenu);
+    if(_scrollRAF) cancelAnimationFrame(_scrollRAF);
     if(_press){ clearTimeout(_press.timer); }
     if(_drag && _drag.ghost){ _drag.ghost.remove(); document.body.classList.remove("rowreorder"); }
     if(_rsz) clearTimeout(_rsz);
