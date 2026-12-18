@@ -1,4 +1,4 @@
-// BUILD: app-phase1-v38-20261218
+// BUILD: app-phase1-v39-20261218
 // App engine: the approved One Thing Journal logic, adapted to run on live
 // Supabase data and to persist changes. Mounted by App.jsx into a container.
 import { SIG, DEFAULT_QUOTES, DEFAULT_CATS, DEFAULT_GOAL_CATS } from "./assets";
@@ -49,9 +49,9 @@ export function mountApp(root, opts){
       reflection:{rating:rating||"",note:""}
     };
   }
-  var entries = opts.data.entries || {};
+  var entries = normEntries(opts.data.entries || {});
   // Upgrade any saved days from the old priorities/secondary shape to one + tasks.
-  Object.keys(entries).forEach(function(d){
+  function normEntries(entries){ Object.keys(entries).forEach(function(d){
     var en=entries[d]; if(!en) return;
     if(en.priorities){
       var tk=(en.priorities.slice(1)||[]).concat(en.secondary||[]);
@@ -62,7 +62,7 @@ export function mountApp(root, opts){
       if(!en.tasks) en.tasks=[];
       if(!en.reflection) en.reflection={rating:"",note:""};
     }
-  });
+  }); return entries; }
 
   /* ---- app state ---- */
   var state = {
@@ -213,7 +213,7 @@ export function mountApp(root, opts){
       '<div class="ic-top">'+
         '<div class="miniicon">'+markMini()+'</div>'+
         '<div class="ic-txt"><div class="ic-title">Add One Thing to your home screen</div>'+
-        '<div class="ic-sub">One tap to your day. Works offline, no app store needed.</div></div>'+
+        '<div class="ic-sub">One tap to your day. No app store needed.</div></div>'+
       '</div>'+
       '<div class="ic-actions">'+primary+'<button class="ic-btn" data-action="pwa-dismiss">Not now</button></div>'+
     '</div>';
@@ -925,7 +925,40 @@ export function mountApp(root, opts){
   var _saveT=null, _dirty={};
   function markDirty(d){ if(d) _dirty[d]=true; scheduleSave(); }
   function scheduleSave(){ if(_saveT) clearTimeout(_saveT); _saveT=setTimeout(flushSave,600); }
-  function flushSave(){ _saveT=null; if(!opts.onChange) return; var ents={}; for(var d in _dirty){ ents[d]=entries[d]; } _dirty={}; opts.onChange({entries:ents, user:state.user, quotes:state.quotes, categories:state.categories, goalCategories:state.goalCategories, goals:state.goals}); }
+  /* Saving: one save at a time; a failed save puts its days back in the queue, shows a
+     "not saved" bar and retries (2s, 4s, 8s ... up to 30s, and right away when back online). */
+  var _saving=false, _flushAgain=false, _retryT=null, _retryN=0, _saveFailed=false;
+  var saveBar=document.createElement("div"); saveBar.className="savebar"; saveBar.setAttribute("role","status"); saveBar.hidden=true;
+  root.appendChild(saveBar);
+  function setSaveBar(on){
+    if(!on){ saveBar.hidden=true; saveBar.innerHTML=""; return; }
+    var off=(typeof navigator!=="undefined" && navigator.onLine===false);
+    saveBar.innerHTML='<span>'+(off?"You're offline. Your changes will save when you're back online.":"Your last changes haven't saved yet. Retrying…")+'</span>'+(off?"":'<button type="button" data-savebar="retry">Retry now</button>');
+    saveBar.hidden=false;
+  }
+  saveBar.addEventListener("click",function(e){ if(e.target.closest("[data-savebar]")){ clearTimeout(_retryT); _retryT=null; flushSave(); } });
+  function hasPending(){ return !!(_saveT || _saving || _saveFailed || Object.keys(_dirty).length); }
+  function flushSave(){
+    if(_saveT){ clearTimeout(_saveT); } _saveT=null; if(!opts.onChange) return;
+    if(_saving){ _flushAgain=true; return; }
+    if(_retryT){ clearTimeout(_retryT); _retryT=null; }
+    var dates=Object.keys(_dirty), ents={};
+    dates.forEach(function(d){ ents[d]=entries[d]; }); _dirty={};
+    _saving=true;
+    var p; try{ p=opts.onChange({entries:ents, user:state.user, quotes:state.quotes, categories:state.categories, goalCategories:state.goalCategories, goals:state.goals}); }catch(err){ p=Promise.reject(err); }
+    Promise.resolve(p).then(function(){
+      _saving=false; _retryN=0;
+      if(_saveFailed){ _saveFailed=false; setSaveBar(false); showToast("All changes saved"); }
+      if(_flushAgain || Object.keys(_dirty).length){ _flushAgain=false; flushSave(); }
+    }, function(){
+      _saving=false; _flushAgain=false;
+      dates.forEach(function(d){ _dirty[d]=true; });
+      _saveFailed=true; setSaveBar(true);
+      _retryN++;
+      var wait=Math.min(30000, 2000*Math.pow(2,_retryN-1));
+      _retryT=setTimeout(function(){ _retryT=null; flushSave(); }, wait);
+    });
+  }
 
   function render(keepScroll){
     var sc=screen.scrollTop, v=state.view, body="";
@@ -1339,10 +1372,67 @@ export function mountApp(root, opts){
   function _onResize(){ clearTimeout(_rsz); _rsz=setTimeout(resizeFields, 120); }
   window.addEventListener("resize", _onResize);
 
+  /* ---- new day at midnight: Today follows the clock even if the app stays open ---- */
+  function checkDay(){
+    var now=toISO(new Date());
+    if(now===TODAY) return false;
+    TODAY=now; state.dayOffset=0;
+    if(state.view==="today") render(true);
+    return true;
+  }
+  var _dayIv=setInterval(checkDay, 60000);
+
+  /* ---- leaving the app: save right away. Coming back: pick up edits made on another device ---- */
+  var _hiddenAt=0, _reloading=false;
+  function _busyEditing(){
+    var ae=document.activeElement;
+    if(ae && root.contains(ae) && (ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT")) return true;
+    return !!(_drag || _press || state.move || state.goalEdit || state.goalMove || state.installSheet || state.catDel || state.goalCatDel);
+  }
+  function refreshFromServer(){
+    if(!opts.reload || _reloading || hasPending() || _busyEditing()) return;
+    _reloading=true;
+    Promise.resolve(opts.reload()).then(function(d){
+      _reloading=false;
+      if(!d || hasPending() || _busyEditing()) return;   /* you started editing meanwhile: keep your version */
+      entries=normEntries(d.entries||{});
+      if(d.user) state.user=d.user;
+      if(d.quotes && d.quotes.length) state.quotes=d.quotes;
+      if(d.categories && d.categories.length) state.categories=d.categories;
+      if(d.goalCategories && d.goalCategories.length) state.goalCategories=d.goalCategories;
+      if(Array.isArray(d.goals)) state.goals=d.goals;
+      render(true);
+    }, function(){ _reloading=false; });
+  }
+  function _onVis(){
+    if(document.hidden){
+      _hiddenAt=Date.now();
+      if(_saveT || Object.keys(_dirty).length) flushSave();
+    } else {
+      checkDay();
+      if(_saveFailed){ flushSave(); return; }
+      if(Date.now()-_hiddenAt>15000) refreshFromServer();
+    }
+  }
+  function _onPageHide(){ if(_saveT || Object.keys(_dirty).length) flushSave(); }
+  function _onOnline(){ if(_saveFailed){ setSaveBar(true); flushSave(); } }
+  function _onOffline(){ if(_saveFailed) setSaveBar(true); }
+  document.addEventListener("visibilitychange", _onVis);
+  window.addEventListener("pagehide", _onPageHide);
+  window.addEventListener("online", _onOnline);
+  window.addEventListener("offline", _onOffline);
+
   render();
 
   return function destroy(){
-    if(_saveT){ clearTimeout(_saveT); flushSave(); }
+    if(_saveT || Object.keys(_dirty).length){ flushSave(); }
+    if(_retryT) clearTimeout(_retryT);
+    clearInterval(_dayIv);
+    document.removeEventListener("visibilitychange", _onVis);
+    window.removeEventListener("pagehide", _onPageHide);
+    window.removeEventListener("online", _onOnline);
+    window.removeEventListener("offline", _onOffline);
+    if(saveBar.parentNode) saveBar.remove();
     window.removeEventListener("beforeinstallprompt", _bip);
     window.removeEventListener("appinstalled", _ai);
     window.removeEventListener("resize", _onResize);

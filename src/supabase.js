@@ -41,11 +41,13 @@ export function updatePassword(password) {
 // Profiles hold name, email, phone, rest_day, and the per-weekday quotes.
 // Entries hold one row per user per date with the day's plan as JSONB.
 export async function loadData(userId, fallbackEmail) {
-  let { data: profile } = await supabase
+  // Throw on any read error so the app never mistakes "couldn't load" for "no data yet".
+  let { data: profile, error: profileErr } = await supabase
     .from("profiles")
     .select("*")
     .eq("id", userId)
     .maybeSingle();
+  if (profileErr) throw profileErr;
 
   if (!profile) {
     // The signup trigger normally creates this. Create a default if missing.
@@ -65,10 +67,11 @@ export async function loadData(userId, fallbackEmail) {
     profile = def;
   }
 
-  const { data: rows } = await supabase
+  const { data: rows, error: rowsErr } = await supabase
     .from("entries")
     .select("date,data")
     .eq("user_id", userId);
+  if (rowsErr) throw rowsErr;
 
   const entries = {};
   (rows || []).forEach((r) => {

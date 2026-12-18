@@ -1,11 +1,11 @@
-// BUILD: app-phase1-v38-20261218
+// BUILD: app-phase1-v39-20261218
 import React, { useState, useEffect, useRef } from "react";
 import "./index.css";
 import { DEFAULT_QUOTES, DEFAULT_CATS, DEFAULT_GOAL_CATS, DEFAULT_GOALS } from "./assets";
 import { mountApp } from "./engine";
 import * as db from "./supabase";
 
-const BUILD = "app-phase1-v38-20261218";
+const BUILD = "app-phase1-v39-20261218";
 if (typeof window !== "undefined") window.__OTJ_BUILD = BUILD;
 
 function toISO(d) {
@@ -230,19 +230,23 @@ function Recovery({ onDone }) {
 
 function AppHost({ session }) {
   const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const ref = useRef(null);
   const destroyRef = useRef(null);
 
   useEffect(() => {
     let on = true;
+    setLoadError(false);
     db.loadData(session.user.id, session.user.email)
       .then((d) => { if (on) setData(d); })
       .catch((e) => {
+        // Don't open an empty journal: a save from it could overwrite real days.
         console.error("load failed", e);
-        if (on) setData({ user: { name: "", title: "", email: session.user.email, phone: "", restDay: "" }, quotes: DEFAULT_QUOTES, categories: DEFAULT_CATS, goalCategories: DEFAULT_GOAL_CATS, goals: DEFAULT_GOALS, entries: {} });
+        if (on) setLoadError(true);
       });
     return () => { on = false; };
-  }, [session.user.id]);
+  }, [session.user.id, attempt]);
 
   useEffect(() => {
     if (!data || !ref.current) return;
@@ -254,13 +258,17 @@ function AppHost({ session }) {
         const uid = session.user.id;
         try {
           for (const date in snap.entries) {
-            await db.saveEntry(uid, date, snap.entries[date]);
+            const r = await db.saveEntry(uid, date, snap.entries[date]);
+            if (r && r.error) throw r.error;
           }
-          await db.saveProfile(uid, snap.user, snap.quotes, snap.categories, snap.goalCategories, snap.goals);
+          const p = await db.saveProfile(uid, snap.user, snap.quotes, snap.categories, snap.goalCategories, snap.goals);
+          if (p && p.error) throw p.error;
         } catch (e) {
           console.error("save failed", e);
+          throw e; // the engine shows "not saved" and retries
         }
       },
+      reload: () => db.loadData(session.user.id, session.user.email),
       onSignOut: async () => { await db.signOut(); },
       planApi: {
         upload: (catId, file) => db.uploadPlan(session.user.id, catId, file),
@@ -272,6 +280,14 @@ function AppHost({ session }) {
     return () => { if (destroyRef.current) destroyRef.current(); };
   }, [data]);
 
+  if (!data && loadError) {
+    return (
+      <div className="loadwrap">
+        <p>Couldn't load your journal. Check your connection and try again.</p>
+        <button className="loadretry" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+      </div>
+    );
+  }
   if (!data) return <Loading />;
   return (
     <div className="app" ref={ref}>
