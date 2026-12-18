@@ -1,4 +1,4 @@
-// BUILD: app-phase1-v37-20261218
+// BUILD: app-phase1-v38-20261218
 // App engine: the approved One Thing Journal logic, adapted to run on live
 // Supabase data and to persist changes. Mounted by App.jsx into a container.
 import { SIG, DEFAULT_QUOTES, DEFAULT_CATS, DEFAULT_GOAL_CATS } from "./assets";
@@ -74,7 +74,7 @@ export function mountApp(root, opts){
     catDel: null,           /* category id pending delete confirmation */
     summaryPeriod: "week",  /* journal summary scope: week | month | ytd */
     weekOffset: 0,          /* journal top week stepper: 0=this week, +n=future */
-    planTomorrow: false,    /* Today tab: plan tomorrow instead of today */
+    dayOffset: 0,           /* Today tab: 0 = today, 1 = tomorrow, -1 = yesterday (tap the day chip to cycle) */
     profilePage: null,      /* Profile sub-page: null hub | account | motivation | categories */
     overrideRest: {},       /* dates where the user chose to plan despite it being a rest day */
     onboard: { done:false, dismissed:false },  /* install-to-home-screen card; gate on a new-user flag in the real build */
@@ -260,7 +260,9 @@ export function mountApp(root, opts){
     if(state.view==="day"){
       h+='<div class="topbar"><button class="iconbtn" data-action="back" aria-label="Back to journal">'+ICON.back+'</button><h1>Day detail</h1></div>';
     }
-    h+='<div class="dayhead"><div class="dayrow1"><div class="dayname">'+WEEKDAYS[d.getDay()]+'<span class="restchip">Rest day</span></div>'+sigMark()+'</div>';
+    /* Today tab: keep the day chip on a rest day too, so tapping always keeps cycling */
+    var _rchip=(state.view==="today")?dayChip(date):"";
+    h+='<div class="dayhead"><div class="dayrow1"><div class="dayname">'+WEEKDAYS[d.getDay()]+_rchip+'<span class="restchip">Rest day</span></div>'+sigMark()+'</div>';
     h+='<div class="daydate">'+MONTHS[d.getMonth()]+' '+d.getDate()+', '+d.getFullYear()+'</div></div>';
     h+='<div class="restscreen"><div class="restmoon">'+ICON.moon+'</div>';
     h+='<div class="restbig">Your day of rest</div>';
@@ -270,6 +272,11 @@ export function mountApp(root, opts){
   }
 
   /* ============ render: DAY (today + archived day detail) ============ */
+  /* Today tab day chip: tap cycles Today -> Tomorrow -> Yesterday -> Today */
+  function dayChip(date){
+    var lbl=(date===TODAY)?"Today":(date===addDays(TODAY,1)?"Tomorrow":(date===addDays(TODAY,-1)?"Yesterday":"Today"));
+    return '<button class="todaychip'+(date!==TODAY?" ahead":"")+'" data-action="toggle-tomorrow" aria-label="Showing '+lbl+'. Tap to switch day.">'+lbl+'</button>';
+  }
   function renderDay(date){
     var entry=getEntry(date);
     var isToday=(date===TODAY);
@@ -285,7 +292,7 @@ export function mountApp(root, opts){
     }
 
     h+='<div class="dayhead">';
-    var _chip=(state.view==="today")?'<button class="todaychip'+(date!==TODAY?" ahead":"")+'" data-action="toggle-tomorrow">'+(date===TODAY?"Today":"Tomorrow")+'</button>':(isToday?'<span class="todaychip">Today</span>':"");
+    var _chip=(state.view==="today")?dayChip(date):(isToday?'<span class="todaychip">Today</span>':"");
     h+='<div class="dayrow1"><div class="dayname">'+WEEKDAYS[d.getDay()]+_chip+'</div>'+sigMark()+'</div>';
     h+='<div class="daydate">'+MONTHS[d.getMonth()]+' '+d.getDate()+', '+d.getFullYear()+'</div>';
     h+='</div>';
@@ -922,7 +929,7 @@ export function mountApp(root, opts){
 
   function render(keepScroll){
     var sc=screen.scrollTop, v=state.view, body="";
-    if(v==="today"){ var _td=state.planTomorrow?addDays(TODAY,1):TODAY; state.activeDate=_td; body=renderDay(_td); }
+    if(v==="today"){ var _td=state.dayOffset?addDays(TODAY,state.dayOffset):TODAY; state.activeDate=_td; body=renderDay(_td); }
     else if(v==="day"){ body=renderDay(state.activeDate); }
     else if(v==="journal"){ body=renderJournal(); }
     else if(v==="goals"){ body = state.goalOpen ? renderGoalDetail(state.goalOpen) : renderGoals(); }
@@ -1095,7 +1102,7 @@ export function mountApp(root, opts){
     }
     else if(a==="back"){ state.view="journal"; render(); }
     else if(a==="open-day"){ state.activeDate=t.dataset.date; state.view="day"; render(); }
-    else if(a==="toggle-tomorrow"){ state.planTomorrow=!state.planTomorrow; render(); }
+    else if(a==="toggle-tomorrow"){ state.dayOffset=(state.dayOffset===0?1:(state.dayOffset===1?-1:0)); render(); }
     else if(a==="profile-page"){ state.profilePage=t.dataset.page; render(); }
     else if(a==="profile-back"){ state.profilePage=null; render(); }
     else if(a==="toggle-week"){ var ws=t.dataset.ws; state.openWeeks[ws]=!state.openWeeks[ws]; render(true); }
@@ -1150,7 +1157,7 @@ export function mountApp(root, opts){
 
   nav.addEventListener("click",function(e){
     var t=e.target.closest("[data-action='nav']"); if(!t) return;
-    state.move=null; state.installSheet=false; state.catDel=null; state.planTomorrow=false; state.profilePage=null; state.goalEdit=null; state.goalCatDel=null; state.goalOpen=null; state.goalMove=null; state.goalDelConfirm=false; state.weekOffset=0; state.view=t.dataset.view; render();
+    state.move=null; state.installSheet=false; state.catDel=null; state.dayOffset=0; state.profilePage=null; state.goalEdit=null; state.goalCatDel=null; state.goalOpen=null; state.goalMove=null; state.goalDelConfirm=false; state.weekOffset=0; state.view=t.dataset.view; render();
   });
 
   /* install-to-home-screen wiring */
